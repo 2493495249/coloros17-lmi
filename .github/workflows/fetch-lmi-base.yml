@@ -1,0 +1,88 @@
+name: Fetch lmi MIUI base images
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fetch-lmi-base
+  cancel-in-progress: false
+
+jobs:
+  fetch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      LMI_ROM_URL: https://cdnorg.d.miui.com/V13.0.6.0.SJKCNXM/miui_LMI_V13.0.6.0.SJKCNXM_0962de9501_12.0.zip
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk and add swap
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+            /opt/hostedtoolcache /usr/local/share/boost /usr/share/swift /usr/local/julia* \
+            /usr/local/share/powershell /usr/share/miniconda /opt/az /usr/local/aws-cli \
+            /usr/local/share/chromium /opt/google /opt/microsoft
+          sudo docker system prune -af >/dev/null 2>&1 || true
+          sudo swapoff -a || true
+          sudo fallocate -l 16G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile >/dev/null && sudo swapon /swapfile || true
+          df -h /
+
+      - name: Install tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends curl unzip aria2 python3-pip
+          curl -fL -o /usr/local/bin/lpunpack https://raw.githubusercontent.com/Rprop/aosp15_partition_tools/main/linux_glibc_x86_64/lpunpack
+          chmod +x /usr/local/bin/lpunpack
+
+      - name: Download lmi MIUI 13 fastboot ROM
+        run: |
+          aria2c -x 16 -s 16 -k 4M --file-allocation=none --retry-wait=5 --max-tries=10 \
+            --out=lmi-miui.zip "$LMI_ROM_URL"
+          ls -lh lmi-miui.zip
+          sha256sum lmi-miui.zip | tee lmi-miui.zip.sha256
+
+      - name: Extract lmi images
+        run: |
+          mkdir -p lmi_base lmi_super
+          unzip -o lmi-miui.zip 'images/*' -d lmi_rom
+          ls -lh lmi_rom/images | head -80
+          for f in boot.img dtbo.img vbmeta.img; do
+            cp "lmi_rom/images/$f" lmi_base/ 2>/dev/null || true
+          done
+          cp lmi_rom/images/super.img lmi_base/super.img
+          lpunpack lmi_base/super.img lmi_super
+          for f in vendor.img odm.img system.img system_ext.img product.img; do
+            cp "lmi_super/$f" lmi_base/ 2>/dev/null || true
+          done
+          ls -lh lmi_base
+          sha256sum lmi_base/* > lmi_base.sha256
+          cat lmi_base.sha256
+
+      - name: Publish lmi base release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="lmi-miui13-base"
+          gh release view "$tag" >/dev/null 2>&1 && gh release delete "$tag" --yes || true
+          mkdir -p rel
+          cp lmi_base/boot.img lmi_base/dtbo.img lmi_base/vbmeta.img lmi_base/vendor.img lmi_base/odm.img rel/ 2>/dev/null || true
+          cp lmi_base.sha256 lmi-miui.zip.sha256 rel/
+          (cd rel && sha256sum * > SHA256SUMS)
+          gh release create "$tag" --target "$GITHUB_SHA" \
+            --title "lmi MIUI 13 base images" \
+            --notes "Extracted lmi (Redmi K30 Pro / POCO F2 Pro) MIUI 13.0.6.0 Android 12 base: boot, dtbo, vbmeta, vendor, odm." \
+            rel/*
+
+      - name: Upload lmi base artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: lmi-base-${{ github.run_number }}
+          path: |
+            lmi_base/*.img
+            lmi_base.sha256
+          if-no-files-found: warn
+          retention-days: 14
