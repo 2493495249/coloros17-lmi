@@ -19,7 +19,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Free disk and add swap
+      - name: Free disk space
         run: |
           df -h /
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
@@ -27,8 +27,6 @@ jobs:
             /usr/local/share/powershell /usr/share/miniconda /opt/az /usr/local/aws-cli \
             /usr/local/share/chromium /opt/google /opt/microsoft
           sudo docker system prune -af >/dev/null 2>&1 || true
-          sudo swapoff -a || true
-          sudo fallocate -l 16G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile >/dev/null && sudo swapon /swapfile || true
           df -h /
 
       - name: Install tools
