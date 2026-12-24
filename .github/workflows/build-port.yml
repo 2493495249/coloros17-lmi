@@ -39,7 +39,13 @@ jobs:
           gh release download "$TAG" --pattern 'coloros17-RMX5060.zip.part*' -D c17parts
           cat c17parts/* > coloros17.zip
           ls -lh coloros17.zip
-          gh release download lmi-miui13-base -D lmi_base --pattern 'vendor.img' --pattern 'odm.img' --pattern 'boot.img' --pattern 'dtbo.img' --pattern 'vbmeta.img'
+          gh release download lmi-miui13-base -D lmi_base --pattern 'vendor.img*' --pattern 'odm.img*' --pattern 'boot.img' --pattern 'dtbo.img' --pattern 'vbmeta.img'
+          for f in vendor odm; do
+            if ls lmi_base/$f.img.part* >/dev/null 2>&1; then
+              cat lmi_base/$f.img.part* > lmi_base/$f.img
+              rm -f lmi_base/$f.img.part*
+            fi
+          done
           gh release download fuzhi-kernel-lmi -D kernel --pattern 'Image' --pattern 'dtb' --pattern 'dtbo.img'
           ls -lh lmi_base kernel
 
