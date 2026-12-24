@@ -25,9 +25,9 @@ jobs:
       - name: Install tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends curl unzip aria2 python3-pip
-          curl -fL -o /usr/local/bin/lpunpack https://raw.githubusercontent.com/Rprop/aosp15_partition_tools/main/linux_glibc_x86_64/lpunpack
-          chmod +x /usr/local/bin/lpunpack
+          sudo apt-get install -y -qq --no-install-recommends curl unzip aria2 python3-pip brotli
+          curl -fL -o /usr/local/bin/sdat2img.py https://raw.githubusercontent.com/xpirt/sdat2img/master/sdat2img.py
+          chmod +x /usr/local/bin/sdat2img.py
 
       - name: Download lmi MIUI 13 fastboot ROM
         run: |
@@ -38,16 +38,15 @@ jobs:
 
       - name: Extract lmi images
         run: |
-          mkdir -p lmi_base lmi_super
-          unzip -o lmi-miui.zip 'images/*' -d lmi_rom
-          ls -lh lmi_rom/images | head -80
-          for f in boot.img dtbo.img vbmeta.img; do
-            cp "lmi_rom/images/$f" lmi_base/ 2>/dev/null || true
-          done
-          cp lmi_rom/images/super.img lmi_base/super.img
-          lpunpack lmi_base/super.img lmi_super
-          for f in vendor.img odm.img system.img system_ext.img product.img; do
-            cp "lmi_super/$f" lmi_base/ 2>/dev/null || true
+          mkdir -p lmi_base lmi_rom
+          unzip -o lmi-miui.zip 'boot.img' 'firmware-update/dtbo.img' 'firmware-update/vbmeta.img'             '*.new.dat.br' '*.transfer.list' -d lmi_rom
+          cp lmi_rom/boot.img lmi_base/boot.img
+          cp lmi_rom/firmware-update/dtbo.img lmi_base/dtbo.img
+          cp lmi_rom/firmware-update/vbmeta.img lmi_base/vbmeta.img
+          for p in system system_ext product vendor odm; do
+            brotli -d -c "lmi_rom/$p.new.dat.br" > "lmi_rom/$p.new.dat"
+            python3 /usr/local/bin/sdat2img.py "lmi_rom/$p.transfer.list" "lmi_rom/$p.new.dat" "lmi_base/$p.img"
+            rm -f "lmi_rom/$p.new.dat"
           done
           ls -lh lmi_base
           sha256sum lmi_base/* > lmi_base.sha256
@@ -60,7 +59,15 @@ jobs:
           tag="lmi-miui13-base"
           gh release view "$tag" >/dev/null 2>&1 && gh release delete "$tag" --yes || true
           mkdir -p rel
-          cp lmi_base/boot.img lmi_base/dtbo.img lmi_base/vbmeta.img lmi_base/vendor.img lmi_base/odm.img rel/ 2>/dev/null || true
+          for f in boot.img dtbo.img vbmeta.img vendor.img odm.img; do
+            cp "lmi_base/$f" "rel/$f" 2>/dev/null || true
+          done
+          for f in rel/vendor.img rel/odm.img; do
+            if [ -f "$f" ] && [ "$(stat -c%s "$f")" -gt 1900000000 ]; then
+              split -b 1800M -d -a 2 "$f" "$f.part"
+              rm "$f"
+            fi
+          done
           cp lmi_base.sha256 lmi-miui.zip.sha256 rel/
           (cd rel && sha256sum * > SHA256SUMS)
           gh release create "$tag" --target "$GITHUB_SHA" \
