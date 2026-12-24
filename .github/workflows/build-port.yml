@@ -122,28 +122,28 @@ jobs:
           ls -lh port
 
           cat > port/flash.sh <<'SH'
-#!/bin/sh
-# Experimental ColorOS 17 port for Redmi K30 Pro / POCO F2 Pro (lmi).
-# Backup first! lmi has a dedicated recovery partition; do not flash these to recovery.
-set -e
-fastboot flash boot boot.img
-fastboot flash dtbo dtbo.img
-fastboot --disable-verity --disable-verification flash vbmeta vbmeta.img
-# Option 1: flash the whole super image from the bootloader
-fastboot flash super super.img
-fastboot reboot
-SH
+          #!/bin/sh
+          # Experimental ColorOS 17 port for Redmi K30 Pro / POCO F2 Pro (lmi).
+          # Backup first! lmi has a dedicated recovery partition; do not flash these to recovery.
+          set -e
+          fastboot flash boot boot.img
+          fastboot flash dtbo dtbo.img
+          fastboot --disable-verity --disable-verification flash vbmeta vbmeta.img
+          # Option 1: flash the whole super image from the bootloader
+          fastboot flash super super.img
+          fastboot reboot
+          SH
           chmod +x port/flash.sh
           cat > port/README.txt <<'TXT'
-ColorOS 17 experimental port for lmi
-- Donor: RMX5060 ColorOS 17.0.0.105(CN01), Android 17
-- Kernel: Fuzhi 4.19.325-fuzhi-20261026+ (lmi)
-- Vendor/ODM: lmi MIUI 13.0.6.0 Android 12 base
-- Boot ramdisk: lmi MIUI 13 patched (avb/verify flags removed, permissive)
-- super.img: merged ColorOS 17 GSI system + lmi vendor + lmi odm
-This is an experimental cross-vendor port and is NOT guaranteed to boot.
-Back up boot, dtbo, vbmeta, super/recovery first. If it does not boot, restore your backup.
-TXT
+          ColorOS 17 experimental port for lmi
+          - Donor: RMX5060 ColorOS 17.0.0.105(CN01), Android 17
+          - Kernel: Fuzhi 4.19.325-fuzhi-20261026+ (lmi)
+          - Vendor/ODM: lmi MIUI 13.0.6.0 Android 12 base
+          - Boot ramdisk: lmi MIUI 13 patched (avb/verify flags removed, permissive)
+          - super.img: merged ColorOS 17 GSI system + lmi vendor + lmi odm
+          This is an experimental cross-vendor port and is NOT guaranteed to boot.
+          Back up boot, dtbo, vbmeta, super/recovery first. If it does not boot, restore your backup.
+          TXT
           (cd port && sha256sum * > SHA256SUMS && ls -lh)
 
       - name: Publish port release
