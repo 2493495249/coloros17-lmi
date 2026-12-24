@@ -48,7 +48,7 @@ jobs:
           git clone --depth=1 https://github.com/MysticGSI/mysticgsi.git
           cd mysticgsi
           python3 setup_host.py
-          .venv/bin/python cli.py build coloros17 ../coloros17.zip --type coloros --no-merge
+          .venv/bin/python cli.py build coloros17 ../coloros17.zip --type auto --no-merge
           find out -maxdepth 3 -type f -printf '%p %s\n' | sort
           cat out/coloros17/output.txt 2>/dev/null || true
 
