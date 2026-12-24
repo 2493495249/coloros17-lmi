@@ -28,12 +28,22 @@ jobs:
             bc bison build-essential flex libssl-dev libelf-dev python3-dev \
             zip cpio clang lld llvm binutils-aarch64-linux-gnu gcc-aarch64-linux-gnu
 
+      - name: Stub missing drivers/xiaomi directory
+        run: |
+          if [ ! -d kernel/drivers/xiaomi ]; then
+            mkdir -p kernel/drivers/xiaomi
+            : > kernel/drivers/xiaomi/Kconfig
+            : > kernel/drivers/xiaomi/Makefile
+            # The upstream source release omits drivers/xiaomi; drop its Kconfig include so lmi_defconfig parses.
+            sed -i '/source "drivers\/xiaomi\/Kconfig"/d' kernel/drivers/Kconfig
+          fi
+
       - name: Configure lmi defconfig
         run: |
           cd kernel
           make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 \
             CROSS_COMPILE=aarch64-linux-gnu- CLANG_TRIPLE=aarch64-linux-gnu- \
-            lmi_defconfig
+            lmi_defconfig olddefconfig
 
       - name: Build Image and dtbs
         run: |
