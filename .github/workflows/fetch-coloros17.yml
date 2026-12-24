@@ -1,0 +1,127 @@
+name: Fetch ColorOS 17 and prepare port source
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/fetch-coloros17.yml'
+      - 'tools/**'
+  workflow_dispatch:
+    inputs:
+      model:
+        description: 'Donor model code (RMX5060 = ColorOS 17 available; PLD110 K12s 17 not yet pushed)'
+        required: true
+        default: 'RMX5060'
+      branch:
+        description: 'OTA branch letter'
+        required: true
+        default: 'F'
+      rui:
+        description: 'RUI/ColorOS version parameter'
+        required: true
+        default: '8'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fetch-coloros17
+  cancel-in-progress: false
+
+jobs:
+  fetch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      MODEL: ${{ inputs.model || 'RMX5060' }}
+      BRANCH: ${{ inputs.branch || 'F' }}
+      RUI: ${{ inputs.rui || '8' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check disk and free space
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+            /opt/hostedtoolcache /usr/local/share/boost /usr/share/swift /usr/local/julia* \
+            /usr/local/share/powershell /usr/share/miniconda /opt/az /usr/local/aws-cli \
+            /usr/local/share/chromium /opt/google /opt/microsoft
+          sudo docker system prune -af >/dev/null 2>&1 || true
+          sudo swapoff -a || true
+          sudo fallocate -l 16G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile >/dev/null && sudo swapon /swapfile || true
+          df -h /
+
+      - name: Install Python dependencies
+        run: python3 -m pip install --quiet --break-system-packages pycryptodome
+
+      - name: Download ColorOS 17 full package
+        run: |
+          python3 tools/download_ota.py --model "$MODEL" --branch "$BRANCH" --rui "$RUI" \
+            --out coloros17.zip --threads 24 --chunk-mb 32
+          ls -lh coloros17.zip coloros17.zip.meta.json
+          cat coloros17.zip.meta.json
+
+      - name: Install payload-dumper-go
+        run: |
+          curl -fL -o pdg.tar.gz https://github.com/ssut/payload-dumper-go/releases/download/2.1.0/payload-dumper-go_2.1.0_linux_amd64.tar.gz
+          tar -xzf pdg.tar.gz
+          install -m 0755 payload-dumper-go /usr/local/bin/payload-dumper-go
+          payload-dumper-go -version || true
+
+      - name: Extract payload
+        run: |
+          mkdir -p pkg images
+          unzip -o coloros17.zip -d pkg
+          ls -lh pkg
+          payload-dumper-go -o images pkg/payload.bin
+          ls -lh images
+          sha256sum images/* > images.sha256
+          find images -maxdepth 1 -type f -printf '%f %s\n' | sort > images.list
+          cat images.list
+
+      - name: Build manifest
+        run: |
+          {
+            echo "fetched_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "source_repo=$GITHUB_REPOSITORY"
+            echo "model=$MODEL"
+            echo "branch=$BRANCH"
+            cat coloros17.zip.meta.json
+            echo
+            echo '--- extracted images ---'
+            cat images.list
+          } > PORT-SOURCE.txt
+          cat PORT-SOURCE.txt
+
+      - name: Split package for GitHub release
+        run: |
+          mkdir -p release
+          split -b 1800M -d -a 2 coloros17.zip release/coloros17-${MODEL}.zip.part
+          cp coloros17.zip.meta.json release/
+          cp PORT-SOURCE.txt images.list images.sha256 release/
+          (cd release && sha256sum * > SHA256SUMS && ls -lh)
+
+      - name: Publish port source release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="coloros17-${MODEL}-$(date -u +%Y%m%d)"
+          gh release view "$tag" >/dev/null 2>&1 && gh release delete "$tag" --yes || true
+          gh release create "$tag" --target "$GITHUB_SHA" \
+            --title "ColorOS 17 source for lmi port ($MODEL)" \
+            --notes "Automatically fetched ColorOS 17 package for lmi porting. Split parts are in this release; see PORT-SOURCE.txt." \
+            release/*
+          echo "RELEASE_TAG=$tag" >> "$GITHUB_ENV"
+
+      - name: Upload extracted images artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: coloros17-images-${{ env.MODEL }}-${{ github.run_number }}
+          path: |
+            images/*.img
+            images.list
+            images.sha256
+            PORT-SOURCE.txt
+            coloros17.zip.meta.json
+          if-no-files-found: warn
+          retention-days: 14
