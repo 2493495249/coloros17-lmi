@@ -28,6 +28,13 @@ jobs:
             bc bison build-essential flex libssl-dev libelf-dev python3-dev \
             zip cpio clang lld llvm binutils-aarch64-linux-gnu gcc-aarch64-linux-gnu
 
+      - name: Restore missing techpack from LineageOS sm8250
+        run: |
+          git clone --depth 1 -b lineage-22.1 --filter=blob:none --sparse https://github.com/LineageOS/android_kernel_xiaomi_sm8250.git los
+          git -C los sparse-checkout set techpack
+          cp -a los/techpack/. kernel/techpack/
+          ls kernel/techpack
+
       - name: Stub missing drivers/xiaomi directory
         run: |
           if [ ! -d kernel/drivers/xiaomi ]; then
