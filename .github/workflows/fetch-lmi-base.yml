@@ -19,15 +19,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Free disk space
-        run: |
-          df -h /
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
-            /opt/hostedtoolcache /usr/local/share/boost /usr/share/swift /usr/local/julia* \
-            /usr/local/share/powershell /usr/share/miniconda /opt/az /usr/local/aws-cli \
-            /usr/local/share/chromium /opt/google /opt/microsoft
-          sudo docker system prune -af >/dev/null 2>&1 || true
-          df -h /
+      - name: Check disk
+        run: df -h /
 
       - name: Install tools
         run: |
