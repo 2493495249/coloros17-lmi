@@ -1,6 +1,12 @@
 name: Fetch lmi MIUI base images
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/fetch-lmi-base.yml'
+      - 'tools/fetch_zip_entries.py'
+      - 'tools/sdat2img.py'
   workflow_dispatch:
 
 permissions:
@@ -10,12 +16,13 @@ concurrency:
   group: fetch-lmi-base
   cancel-in-progress: false
 
+env:
+  LMI_ROM_URL: https://cdnorg.d.miui.com/V13.0.6.0.SJKCNXM/miui_LMI_V13.0.6.0.SJKCNXM_0962de9501_12.0.zip
+
 jobs:
   fetch:
     runs-on: ubuntu-24.04
-    timeout-minutes: 360
-    env:
-      LMI_ROM_URL: https://cdnorg.d.miui.com/V13.0.6.0.SJKCNXM/miui_LMI_V13.0.6.0.SJKCNXM_0962de9501_12.0.zip
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
 
@@ -25,32 +32,39 @@ jobs:
       - name: Install tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends curl unzip aria2 python3-pip brotli
-          curl -fL -o /usr/local/bin/sdat2img.py https://raw.githubusercontent.com/xpirt/sdat2img/master/sdat2img.py
-          chmod +x /usr/local/bin/sdat2img.py
+          sudo apt-get install -y -qq --no-install-recommends brotli
 
-      - name: Download lmi MIUI 13 fastboot ROM
+      - name: Extract needed entries from the remote lmi ROM
         run: |
-          aria2c -x 16 -s 16 -k 4M --file-allocation=none --retry-wait=5 --max-tries=10 \
-            --out=lmi-miui.zip "$LMI_ROM_URL"
-          ls -lh lmi-miui.zip
-          sha256sum lmi-miui.zip | tee lmi-miui.zip.sha256
+          python3 tools/fetch_zip_entries.py "$LMI_ROM_URL" lmi_rom \
+            boot.img firmware-update/dtbo.img firmware-update/vbmeta.img \
+            vendor.new.dat.br vendor.transfer.list odm.new.dat.br odm.transfer.list
+          ls -lh lmi_rom
 
-      - name: Extract lmi images
+      - name: Convert vendor and odm images
         run: |
-          mkdir -p lmi_base lmi_rom
-          unzip -o lmi-miui.zip 'boot.img' 'firmware-update/dtbo.img' 'firmware-update/vbmeta.img'             '*.new.dat.br' '*.transfer.list' -d lmi_rom
+          mkdir -p lmi_base
           cp lmi_rom/boot.img lmi_base/boot.img
-          cp lmi_rom/firmware-update/dtbo.img lmi_base/dtbo.img
-          cp lmi_rom/firmware-update/vbmeta.img lmi_base/vbmeta.img
-          for p in system system_ext product vendor odm; do
+          cp lmi_rom/firmware-update_dtbo.img lmi_base/dtbo.img
+          cp lmi_rom/firmware-update_vbmeta.img lmi_base/vbmeta.img
+          for p in vendor odm; do
             brotli -d -c "lmi_rom/$p.new.dat.br" > "lmi_rom/$p.new.dat"
-            python3 /usr/local/bin/sdat2img.py "lmi_rom/$p.transfer.list" "lmi_rom/$p.new.dat" "lmi_base/$p.img"
+            python3 tools/sdat2img.py "lmi_rom/$p.transfer.list" "lmi_rom/$p.new.dat" "lmi_base/$p.img"
             rm -f "lmi_rom/$p.new.dat"
           done
           ls -lh lmi_base
-          sha256sum lmi_base/* > lmi_base.sha256
-          cat lmi_base.sha256
+          (cd lmi_base && sha256sum *.img > ../lmi_base.sha256)
+
+      - name: Split oversized images
+        run: |
+          cd lmi_base
+          for f in vendor.img odm.img boot.img dtbo.img; do
+            if [ "$(stat -c%s "$f")" -gt 1900000000 ]; then
+              split -b 1800M -d -a 2 "$f" "$f.part"
+              rm "$f"
+            fi
+          done
+          ls -lh
 
       - name: Publish lmi base release
         env:
@@ -59,28 +73,10 @@ jobs:
           tag="lmi-miui13-base"
           gh release view "$tag" >/dev/null 2>&1 && gh release delete "$tag" --yes || true
           mkdir -p rel
-          for f in boot.img dtbo.img vbmeta.img vendor.img odm.img; do
-            cp "lmi_base/$f" "rel/$f" 2>/dev/null || true
-          done
-          for f in rel/vendor.img rel/odm.img; do
-            if [ -f "$f" ] && [ "$(stat -c%s "$f")" -gt 1900000000 ]; then
-              split -b 1800M -d -a 2 "$f" "$f.part"
-              rm "$f"
-            fi
-          done
-          cp lmi_base.sha256 lmi-miui.zip.sha256 rel/
-          (cd rel && sha256sum * > SHA256SUMS)
+          cp lmi_base/* rel/
+          cp lmi_base.sha256 rel/
+          (cd rel && sha256sum * > SHA256SUMS && ls -lh)
           gh release create "$tag" --target "$GITHUB_SHA" \
-            --title "lmi MIUI 13 base images" \
-            --notes "Extracted lmi (Redmi K30 Pro / POCO F2 Pro) MIUI 13.0.6.0 Android 12 base: boot, dtbo, vbmeta, vendor, odm." \
+            --title "lmi MIUI 13 base images (boot/dtbo/vbmeta/vendor/odm)" \
+            --notes "Extracted from MIUI 13.0.6.0.SJKCNXM (Android 12) recovery ROM via sdat2img. vendor/odm are raw ext4 images; boot.img is the stock lmi boot image." \
             rel/*
-
-      - name: Upload lmi base artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: lmi-base-${{ github.run_number }}
-          path: |
-            lmi_base/*.img
-            lmi_base.sha256
-          if-no-files-found: warn
-          retention-days: 14

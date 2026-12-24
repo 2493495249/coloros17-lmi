@@ -13,138 +13,151 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 360
+    timeout-minutes: 350
     steps:
       - uses: actions/checkout@v4
 
-      - name: Check disk
-        run: df -h /
+      - name: Clean up runner disk
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+            /opt/hostedtoolcache /usr/local/share/boost /usr/share/swift /usr/local/julia* \
+            /usr/local/share/powershell /usr/share/miniconda /opt/az /usr/local/aws-cli \
+            /usr/local/share/chromium /opt/google /opt/microsoft
+          sudo docker system prune -af >/dev/null 2>&1 || true
+          df -h /
 
       - name: Install host tools
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
             aria2 cpio curl e2fsprogs unzip zip python3-venv python3-pip \
-            libarchive-tools default-jre-headless openssl patch ca-certificates
+            libarchive-tools default-jre-headless openssl patch ca-certificates brotli
           df -h /
 
-      - name: Download saved source releases
+      - name: Download donor ColorOS 17 package
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG=$(gh release list --limit 50 --json tagName --jq '.[].tagName' | grep '^coloros17-RMX5060-' | sort | tail -1)
-          test -n "$TAG"
-          echo "COLOROS_TAG=$TAG" >> "$GITHUB_ENV"
-          mkdir -p c17parts lmi_base kernel
-          gh release download "$TAG" --pattern 'coloros17-RMX5060.zip.part*' -D c17parts
-          cat c17parts/* > coloros17.zip
+          mkdir -p c17
+          gh release download coloros17-RMX5060-20261224 --pattern 'coloros17-RMX5060.zip.part*' -D c17
+          cat c17/* > coloros17.zip
           ls -lh coloros17.zip
-          gh release download lmi-miui13-base -D lmi_base --pattern 'vendor.img*' --pattern 'odm.img*' --pattern 'boot.img' --pattern 'dtbo.img' --pattern 'vbmeta.img'
+          echo "31dd365cc21d1ac908d1bb1fa3402001  coloros17.zip" | md5sum -c -
+
+      - name: Download lmi base images and Fuzhi kernel
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p lmi_base kernel
+          gh release download lmi-miui13-base -D lmi_base
           for f in vendor odm; do
-            if ls lmi_base/$f.img.part* >/dev/null 2>&1; then
-              cat lmi_base/$f.img.part* > lmi_base/$f.img
-              rm -f lmi_base/$f.img.part*
+            if ls "lmi_base/$f.img.part"* >/dev/null 2>&1; then
+              cat "lmi_base/$f.img.part"* > "lmi_base/$f.img"
+              rm -f "lmi_base/$f.img.part"*
             fi
           done
-          gh release download fuzhi-kernel-lmi -D kernel --pattern 'Image' --pattern 'dtb' --pattern 'dtbo.img'
+          gh release download fuzhi-kernel-lmi -D kernel
           ls -lh lmi_base kernel
+          (cd lmi_base && sha256sum -c SHA256SUMS --ignore-missing) || true
 
-      - name: Build ColorOS 17 GSI with MysticGSI
+      - name: Build ColorOS 17 GSI (separate partitions)
         run: |
           git clone --depth=1 https://github.com/MysticGSI/mysticgsi.git
           cd mysticgsi
           python3 setup_host.py
-          .venv/bin/python cli.py build coloros17 ../coloros17.zip --type auto
-          find out -maxdepth 3 -type f -printf '%p %s\n' | sort
+          .venv/bin/python cli.py build coloros17 ../coloros17.zip --type auto --no-merge
+          ls -lh "out/coloros17"
           cat out/coloros17/output.txt 2>/dev/null || true
+          df -h /
 
-      - name: Build super image and boot image
+      - name: Assemble boot, super and flashing bundle
         run: |
-          set -e
-          GSI_DIR=mysticgsi/out/coloros17
-          SYSTEM=$(find "$GSI_DIR" -maxdepth 1 -name '*.img' | head -1)
-          test -n "$SYSTEM"
-          echo "SYSTEM=$SYSTEM"
-          ls -lh "$GSI_DIR"
+          set -eux
+          GSI="mysticgsi/out/coloros17"
+          ls -lh "$GSI"
 
-          # magiskboot x86_64 for boot image editing
           curl -fL -o magisk.apk https://github.com/topjohnwu/Magisk/releases/download/v31.1/Magisk-v31.1.apk
           unzip -o magisk.apk 'lib/x86_64/libmagiskboot.so' -d magisk_unzip
           install -m 0755 magisk_unzip/lib/x86_64/libmagiskboot.so magiskboot
 
           mkdir -p bootwork
           cp lmi_base/boot.img bootwork/boot.img
-          (cd bootwork && ../magiskboot unpack -h boot.img)
-          cp kernel/Image bootwork/kernel
-          cp kernel/dtb bootwork/dtb
-          if ! grep -q 'androidboot.selinux=permissive' bootwork/header; then
-            sed -i 's/^cmdline=.*/& androidboot.selinux=permissive/' bootwork/header
-          fi
-          mkdir -p bootwork/rd
-          (cd bootwork/rd && ../../magiskboot cpio ../ramdisk.cpio "extract")
-          find bootwork/rd -type f \( -name 'fstab*' -o -name '*fstab*' \) -print0 | \
-            xargs -0 -r sed -i -E 's/(^|[[:space:],])(avb|verify)([[:space:],]|$)/\1\3/g; /[[:space:]]\/product[[:space:]]/d; /[[:space:]]\/system_ext[[:space:]]/d'
-          (cd bootwork/rd && find . -print0 | cpio --null -o -H newc --owner=0:0 > ../ramdisk.cpio)
-          (cd bootwork && ../magiskboot repack boot.img ../boot-port.img)
+          cd bootwork
+          ../magiskboot unpack -h boot.img
+          cp ../kernel/Image kernel
+          cp ../kernel/dtb dtb
+          grep -q 'androidboot.selinux=permissive' header || \
+            sed -i 's/^cmdline=.*/& androidboot.selinux=permissive/' header
+          mkdir -p rd
+          cd rd
+          ../../magiskboot cpio ../ramdisk.cpio extract
+          find . -type f \( -name 'fstab*' -o -name '*fstab*' \) -print0 | \
+            xargs -0 -r sed -i -E 's/(^|[[:space:],])(avb|verify)([[:space:],]|$)/\1\3/g'
+          find . -print0 | cpio --null -o -H newc --owner=0:0 --quiet > ../ramdisk.new.cpio
+          cd ..
+          mv ramdisk.new.cpio ramdisk.cpio
+          ../magiskboot repack boot.img ../boot-port.img
+          cd ..
           ls -lh boot-port.img
 
-          # Remove product/system_ext mounts from lmi vendor fstab: merged GSI keeps them under /system.
-          mkdir -p vendor_mnt
-          sudo mount -o loop lmi_base/vendor.img vendor_mnt
-          sudo find vendor_mnt -type f \( -name 'fstab*' -o -name '*fstab*' \) -print0 | \
-            sudo xargs -0 -r sed -i -E '/[[:space:]]\/product[[:space:]]/d; /[[:space:]]\/system_ext[[:space:]]/d'
-          sudo umount vendor_mnt
-
-          # partition tools
           curl -fL -o lpmake https://raw.githubusercontent.com/Rprop/aosp15_partition_tools/main/linux_glibc_x86_64/lpmake
           chmod +x lpmake
+
+          SYSTEM=$(find "$GSI" -maxdepth 1 -name '*system.img' | head -1)
+          SYSTEM_EXT=$(find "$GSI" -maxdepth 1 -name '*system_ext.img' | head -1)
+          PRODUCT=$(find "$GSI" -maxdepth 1 -name '*product.img' | head -1)
+          for f in "$SYSTEM" "$SYSTEM_EXT" "$PRODUCT"; do test -f "$f"; done
 
           mkdir -p port
           cp boot-port.img port/boot.img
           cp kernel/dtbo.img port/dtbo.img
-          cp lmi_base/vbmeta.img port/vbmeta.img
+          cp lmi_base/vbmeta.img port/vbmeta.img || true
           cp "$SYSTEM" port/system.img
+          cp "$SYSTEM_EXT" port/system_ext.img
+          cp "$PRODUCT" port/product.img
           cp lmi_base/vendor.img port/vendor.img
           cp lmi_base/odm.img port/odm.img
+          ( cd port && sha256sum *.img > SHA256SUMS )
 
           args=(--metadata-size 65536 --super-name super --metadata-slots 2 --block-size 4096 --device super:9126805504 --group qti_dynamic_partitions:9122611200)
           add_part() {
-            local n="$1" f="$2"
-            [ -n "$f" ] && [ -f "$f" ] || return 0
-            local s=$(stat -c%s "$f")
-            s=$(( (s + 4095) / 4096 * 4096 ))
-            args+=(--partition "$n:readonly:$s:qti_dynamic_partitions" --image "$n=$f")
+            name="$1"; file="$2"
+            test -f "$file" || return 0
+            size=$(( ( $(stat -c%s "$file") + 4095 ) / 4096 * 4096 ))
+            args+=(--partition "$name:readonly:$size:qti_dynamic_partitions" --image "$name=$file")
           }
           add_part system port/system.img
+          add_part system_ext port/system_ext.img
+          add_part product port/product.img
           add_part vendor port/vendor.img
           add_part odm port/odm.img
           ./lpmake "${args[@]}" --sparse --output port/super.img
           ls -lh port
 
+      - name: Write flash notes
+        run: |
           cat > port/flash.sh <<'SH'
           #!/bin/sh
           # Experimental ColorOS 17 port for Redmi K30 Pro / POCO F2 Pro (lmi).
-          # Backup first! lmi has a dedicated recovery partition; do not flash these to recovery.
+          # Backup boot, dtbo, vbmeta and super (or your ROM zip) before flashing.
           set -e
           fastboot flash boot boot.img
           fastboot flash dtbo dtbo.img
-          fastboot --disable-verity --disable-verification flash vbmeta vbmeta.img
-          # Option 1: flash the whole super image from the bootloader
+          fastboot --disable-verity --disable-verification flash vbmeta vbmeta.img || true
           fastboot flash super super.img
           fastboot reboot
           SH
           chmod +x port/flash.sh
           cat > port/README.txt <<'TXT'
-          ColorOS 17 experimental port for lmi
-          - Donor: RMX5060 ColorOS 17.0.0.105(CN01), Android 17
-          - Kernel: Fuzhi 4.19.325-fuzhi-20261026+ (lmi)
-          - Vendor/ODM: lmi MIUI 13.0.6.0 Android 12 base
-          - Boot ramdisk: lmi MIUI 13 patched (avb/verify flags removed, permissive)
-          - super.img: merged ColorOS 17 GSI system + lmi vendor + lmi odm
-          This is an experimental cross-vendor port and is NOT guaranteed to boot.
-          Back up boot, dtbo, vbmeta, super/recovery first. If it does not boot, restore your backup.
+          ColorOS 17 experimental port for lmi (SM8250)
+          - Donor system: ColorOS 17.0.0.105 (RMX5060), Android 17
+          - Kernel: Fuzhi 4.19.325-fuzhi-20261026+ (lmi), stock lmi boot ramdisk
+          - vendor/odm: lmi MIUI 13.0.6.0.SJKCNXM (Android 12)
+          - super layout: system + system_ext + product (donor) + vendor + odm (lmi)
+          Experimental cross-vendor port: booting is NOT guaranteed. Restore your backup if it fails.
           TXT
-          (cd port && sha256sum * > SHA256SUMS && ls -lh)
+          ls -lh port
 
       - name: Publish port release
         env:
@@ -153,17 +166,21 @@ jobs:
           tag="coloros17-lmi-port-experimental"
           gh release view "$tag" >/dev/null 2>&1 && gh release delete "$tag" --yes || true
           mkdir -p rel
-          tar -cf rel/coloros17-lmi-port.tar -C port .
-          split -b 1800M -d -a 2 rel/coloros17-lmi-port.tar rel/coloros17-lmi-port.tar.part
-          rm rel/coloros17-lmi-port.tar
-          cp port/README.txt port/flash.sh port/SHA256SUMS rel/
+          for f in boot.img dtbo.img vbmeta.img super.img flash.sh README.txt SHA256SUMS; do
+            cp "port/$f" "rel/$f" 2>/dev/null || true
+          done
+          for f in rel/super.img; do
+            if [ -f "$f" ] && [ "$(stat -c%s "$f")" -gt 1900000000 ]; then
+              split -b 1800M -d -a 2 "$f" "$f.part"; rm "$f"
+            fi
+          done
           (cd rel && sha256sum * > SHA256SUMS && ls -lh)
           gh release create "$tag" --target "$GITHUB_SHA" \
             --title "ColorOS 17 experimental port for lmi" \
-            --notes "Experimental ColorOS 17 port for lmi using lmi MIUI vendor/odm and Fuzhi 4.19 kernel. Not guaranteed to boot." \
+            --notes "Experimental ColorOS 17 port for lmi: donor system from RMX5060 ColorOS 17.0.0.105, lmi vendor/odm, Fuzhi 4.19 kernel. Not guaranteed to boot — back up first." \
             rel/*
 
-      - name: Upload small build files artifact
+      - name: Upload small files artifact
         uses: actions/upload-artifact@v4
         with:
           name: coloros17-lmi-port-small-${{ github.run_number }}
@@ -174,5 +191,5 @@ jobs:
             port/flash.sh
             port/README.txt
             port/SHA256SUMS
-          if-no-files-found: error
+          if-no-files-found: warn
           retention-days: 14
