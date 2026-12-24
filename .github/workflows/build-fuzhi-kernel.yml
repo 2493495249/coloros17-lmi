@@ -1,0 +1,66 @@
+name: Build Fuzhi sm8250 kernel for lmi
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'kafuzhi/fuzhi_kernel_sm8250 ref'
+        required: false
+        default: 'main'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Clone Fuzhi kernel source
+        run: |
+          git clone --depth 1 --branch "${{ inputs.ref || 'main' }}" https://github.com/kafuzhi/fuzhi_kernel_sm8250.git kernel
+          git -C kernel rev-parse HEAD | tee kernel-commit.txt
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            bc bison build-essential flex libssl-dev libelf-dev python3-dev \
+            zip cpio clang lld llvm binutils-aarch64-linux-gnu gcc-aarch64-linux-gnu
+
+      - name: Configure lmi defconfig
+        run: |
+          cd kernel
+          make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 \
+            CROSS_COMPILE=aarch64-linux-gnu- CLANG_TRIPLE=aarch64-linux-gnu- \
+            lmi_defconfig
+
+      - name: Build Image and dtbs
+        run: |
+          cd kernel
+          make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 \
+            CROSS_COMPILE=aarch64-linux-gnu- CLANG_TRIPLE=aarch64-linux-gnu- \
+            KCFLAGS="-Wno-error" -j"$(nproc)" Image dtbs
+
+      - name: Collect outputs
+        run: |
+          mkdir -p dist
+          cd kernel
+          ls -lh out/arch/arm64/boot/Image
+          cp out/arch/arm64/boot/Image ../dist/Image
+          find out/arch/arm64/boot -name '*lmi*.dtb' -o -name '*sm8250*.dtb' | sort | tee ../dts-list.txt
+          DTB=$(grep -E '/lmi[^/]*\.dtb$' ../dts-list.txt | head -1)
+          if [ -n "$DTB" ]; then cp "$DTB" ../dist/lmi.dtb; fi
+          (cd .. && sha256sum dist/* > dist/SHA256SUMS && cat dist/SHA256SUMS)
+
+      - name: Upload kernel outputs
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzhi-kernel-lmi
+          path: |
+            dist/Image
+            dist/lmi.dtb
+            dist/SHA256SUMS
+            kernel-commit.txt
+            dts-list.txt
+          if-no-files-found: warn
